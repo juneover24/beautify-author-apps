@@ -1,0 +1,802 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>正在加载专属功能...</title>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{width:100%;height:100%;background:#f5f7fb;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Helvetica Neue",sans-serif;color:#1e293b}
+.bp-loader{min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center}
+.bp-spinner{width:38px;height:38px;border:3.5px solid #dbe4f0;border-top-color:#2563eb;border-radius:50%;animation:bpSpin .8s linear infinite;margin-bottom:14px}
+@keyframes bpSpin{to{transform:rotate(360deg)}}
+.bp-status{font-size:14px;color:#475569;line-height:1.6}
+</style>
+</head>
+<body>
+<div class="bp-loader" id="bpLoaderRoot">
+  <div class="bp-spinner"></div>
+  <div class="bp-status" id="bpLoaderStatus">正在安全校验并加载功能...</div>
+</div>
+<script>
+(function bootstrapBasePackageCustomApp(global) {
+'use strict';
+
+var API_BASE = 'https://api.beautify.mp.juneover24.cn';
+var ENVELOPE_URL = API_BASE + '/api/base-package/custom-apps/envelope';
+var ENVELOPE_TIMEOUT_MS = 12000;
+var CIPHER_TIMEOUT_MS = 20000;
+var MAX_EXPORT_BYTES = 32 * 1024 * 1024;
+var CHUNK_BYTES = 1024 * 1024;
+var STORAGE_QUOTA_BYTES = 1024 * 1024;
+var decoder = new TextDecoder('utf-8', { fatal: true });
+var encoder = new TextEncoder();
+
+// 1. 首行锁定宿主环境：在任何用户脚本运行前捕获真实微信桥与 transferId，避免被覆盖或篡改。
+var nativeFetch = global.fetch.bind(global);
+var nativeMiniProgram = (function captureNativeBridge() {
+  var directWx = global.wx && global.wx.miniProgram ? global.wx.miniProgram : null;
+  var rawJsBridge = global.WeixinJSBridge || null;
+  return {
+    postMessage: function postMessage(data) {
+      if (directWx && typeof directWx.postMessage === 'function') {
+        try { directWx.postMessage({ data: data }); return; } catch (_) {}
+      }
+      var bridge = rawJsBridge || global.WeixinJSBridge;
+      if (bridge && typeof bridge.invoke === 'function') {
+        try { bridge.invoke('invokeMiniProgramAPI', { name: 'postMessage', arg: data }, function () {}); return; } catch (_) {}
+      }
+      throw new Error('当前环境无法回传文件到小程序，请返回重试');
+    },
+    navigateBack: function navigateBack() {
+      if (directWx && typeof directWx.navigateBack === 'function') {
+        try { directWx.navigateBack({ delta: 1 }); return; } catch (_) {}
+      }
+      var bridge = rawJsBridge || global.WeixinJSBridge;
+      if (bridge && typeof bridge.invoke === 'function') {
+        try { bridge.invoke('invokeMiniProgramAPI', { name: 'navigateBack', arg: { delta: 1 } }, function () {}); return; } catch (_) {}
+      }
+    }
+  };
+})();
+
+var searchParams = new URLSearchParams(global.location.search || '');
+var lockedTransferId = (searchParams.get('transferId') || '').trim() || ('bpapp_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8));
+var lockedRequestId = (searchParams.get('requestId') || '').trim() || lockedTransferId;
+var isMiniProgramEnv = searchParams.get('miniProgram') === '1'
+  || /miniProgram/i.test(String(global.navigator && global.navigator.userAgent || ''))
+  || global.__wxjs_environment === 'miniprogram';
+
+// 平台受信开源库镜像映射（与后端 base_package_custom_app_scanner.VENDOR_CATALOG 严格同源）
+var VENDOR_REWRITE_RULES = [
+  {
+    localPath: '/vendor/xlsx@0.18.5/xlsx.full.min.js',
+    patterns: [
+      /^https:\/\/cdn\.jsdelivr\.net\/npm\/xlsx@0\.18\.5\/dist\/xlsx\.full\.min\.js$/i,
+      /^https:\/\/unpkg\.com\/xlsx@0\.18\.5\/dist\/xlsx\.full\.min\.js$/i,
+      /^https:\/\/cdnjs\.cloudflare\.com\/ajax\/libs\/xlsx\/0\.18\.5\/xlsx\.full\.min\.js$/i,
+      /^https:\/\/cdn\.bootcdn\.net\/ajax\/libs\/xlsx\/0\.18\.5\/xlsx\.full\.min\.js$/i
+    ]
+  },
+  {
+    localPath: '/vendor/jszip@3.10.1/jszip.min.js',
+    patterns: [
+      /^https:\/\/cdn\.jsdelivr\.net\/npm\/jszip@3\.10\.1\/dist\/jszip\.min\.js$/i,
+      /^https:\/\/unpkg\.com\/jszip@3\.10\.1\/dist\/jszip\.min\.js$/i,
+      /^https:\/\/cdnjs\.cloudflare\.com\/ajax\/libs\/jszip\/3\.10\.1\/jszip\.min\.js$/i
+    ]
+  },
+  {
+    localPath: '/vendor/qrcode@1.5.3/qrcode.min.js',
+    patterns: [
+      /^https:\/\/cdn\.jsdelivr\.net\/npm\/qrcode@1\.5\.3\/build\/qrcode\.min\.js$/i,
+      /^https:\/\/unpkg\.com\/qrcode@1\.5\.3\/build\/qrcode\.min\.js$/i
+    ]
+  },
+  {
+    localPath: '/vendor/html2canvas@1.4.1/html2canvas.min.js',
+    patterns: [
+      /^https:\/\/cdn\.jsdelivr\.net\/npm\/html2canvas@1\.4\.1\/dist\/html2canvas\.min\.js$/i,
+      /^https:\/\/unpkg\.com\/html2canvas@1\.4\.1\/dist\/html2canvas\.min\.js$/i,
+      /^https:\/\/cdnjs\.cloudflare\.com\/ajax\/libs\/html2canvas\/1\.4\.1\/html2canvas\.min\.js$/i
+    ]
+  },
+  {
+    localPath: '/vendor/marked@12.0.2/marked.min.js',
+    patterns: [
+      /^https:\/\/cdn\.jsdelivr\.net\/npm\/marked@12\.0\.2\/marked\.min\.js$/i,
+      /^https:\/\/unpkg\.com\/marked@12\.0\.2\/marked\.min\.js$/i
+    ]
+  }
+];
+
+var EXTENSION_TO_MIME = {
+  '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  '.csv': 'text/csv',
+  '.txt': 'text/plain',
+  '.json': 'application/json',
+  '.md': 'text/markdown',
+  '.pdf': 'application/pdf',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.zip': 'application/zip',
+  '.bds': 'application/octet-stream',
+  '.bdi': 'application/octet-stream',
+  '.it': 'application/octet-stream',
+  '.ini': 'text/plain',
+  '.xml': 'application/xml',
+  '.css': 'text/css'
+};
+
+var DANGEROUS_INTERMEDIATE_EXTS = {
+  '.ade': 1, '.adp': 1, '.app': 1, '.bat': 1, '.cmd': 1, '.com': 1, '.cpl': 1,
+  '.dll': 1, '.exe': 1, '.hta': 1, '.inf': 1, '.ins': 1, '.jar': 1, '.js': 1,
+  '.jse': 1, '.lnk': 1, '.msi': 1, '.msp': 1, '.ocx': 1, '.php': 1, '.ps1': 1,
+  '.scr': 1, '.sh': 1, '.sys': 1, '.vbe': 1, '.vbs': 1, '.wsf': 1, '.wsh': 1
+};
+
+function setStatus(text) {
+  var el = document.getElementById('bpLoaderStatus');
+  if (el) el.textContent = text;
+}
+
+function renderFailure(title, detail) {
+  document.title = title;
+  while (document.head.firstChild) document.head.removeChild(document.head.firstChild);
+  while (document.body.firstChild) document.body.removeChild(document.body.firstChild);
+  var wrap = document.createElement('main');
+  wrap.style.cssText = 'max-width:420px;margin:20vh auto;padding:24px;font:15px/1.7 -apple-system,sans-serif;color:#1e293b;text-align:center;';
+  var h1 = document.createElement('h1');
+  h1.textContent = title;
+  h1.style.cssText = 'font-size:18px;margin-bottom:10px;color:#0f172a;';
+  var p = document.createElement('p');
+  p.textContent = detail;
+  p.style.cssText = 'color:#64748b;font-size:14px;';
+  wrap.appendChild(h1);
+  wrap.appendChild(p);
+  document.body.appendChild(wrap);
+}
+
+function b64urlToBytes(str) {
+  var normalized = String(str || '').replace(/-/g, '+').replace(/_/g, '/');
+  while (normalized.length % 4 !== 0) normalized += '=';
+  var bin = atob(normalized);
+  var out = new Uint8Array(bin.length);
+  for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
+
+function bytesToBase64(bytes) {
+  var binary = '';
+  var step = 0x8000;
+  for (var offset = 0; offset < bytes.byteLength; offset += step) {
+    binary += String.fromCharCode.apply(null, bytes.subarray(offset, Math.min(offset + step, bytes.byteLength)));
+  }
+  return btoa(binary);
+}
+
+async function sha256Hex(bytes) {
+  var digest = new Uint8Array(await global.crypto.subtle.digest('SHA-256', bytes));
+  var hex = '';
+  for (var i = 0; i < digest.length; i++) hex += digest[i].toString(16).padStart(2, '0');
+  return hex;
+}
+
+function readTicketAndClearHash() {
+  var rawHash = String(global.location.hash || '').replace(/^#/, '');
+  var parts = rawHash.split('&').filter(Boolean);
+  var ticket = '';
+  var retained = [];
+  for (var i = 0; i < parts.length; i++) {
+    var seg = parts[i];
+    if (seg.indexOf('appTicket=') === 0) {
+      ticket = decodeURIComponent(seg.slice('appTicket='.length));
+    } else {
+      retained.push(seg);
+    }
+  }
+  try {
+    var nextUrl = global.location.pathname + global.location.search + (retained.length ? '#' + retained.join('&') : '');
+    global.history.replaceState(null, '', nextUrl);
+  } catch (_) {}
+  if (!ticket) throw new Error('缺少启动凭据，请返回小程序重新进入');
+  return ticket;
+}
+
+async function fetchWithTimeout(url, options, timeoutMs) {
+  var controller = typeof AbortController === 'function' ? new AbortController() : null;
+  var timer = controller ? setTimeout(function () { controller.abort(); }, timeoutMs) : null;
+  try {
+    var merged = Object.assign({}, options || {});
+    if (controller) merged.signal = controller.signal;
+    return await nativeFetch(url, merged);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function rewriteVendorUrl(rawUrl) {
+  var text = String(rawUrl || '').trim();
+  if (!text) return null;
+  if (text.indexOf('/vendor/') === 0) return text;
+  for (var i = 0; i < VENDOR_REWRITE_RULES.length; i++) {
+    var rule = VENDOR_REWRITE_RULES[i];
+    for (var j = 0; j < rule.patterns.length; j++) {
+      if (rule.patterns[j].test(text)) return rule.localPath;
+    }
+  }
+  return null;
+}
+
+/** 清洗导出文件名，确保满足小程序 pan123-download-bridge.validateStrictResultIdentity 全部规则。 */
+function sanitizeExportFilename(rawName, fallbackExt) {
+  var leaf = String(rawName || '').replace(/\\/g, '/').split('/').pop() || '';
+  leaf = leaf
+    .replace(/[\x00-\x1f\x7f]+/g, '')
+    .replace(/[:*?"<>|]+/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!leaf || leaf === '.' || leaf === '..') {
+    leaf = 'export' + (fallbackExt || '.bin');
+  }
+  var dotIdx = leaf.lastIndexOf('.');
+  var base = dotIdx > 0 ? leaf.slice(0, dotIdx) : leaf;
+  var ext = dotIdx > 0 ? leaf.slice(dotIdx).toLowerCase() : (fallbackExt || '');
+  // 清洗中间危险扩展名段（例如 a.exe.xlsx → a_exe.xlsx）
+  var segments = base.split('.');
+  for (var i = 1; i < segments.length; i++) {
+    if (DANGEROUS_INTERMEDIATE_EXTS['.' + segments[i].toLowerCase()]) {
+      segments[i] = segments[i] + '_safe';
+    }
+  }
+  base = segments.join('.').replace(/^[\s._-]+|[\s._-]+$/g, '').slice(0, 100) || 'export';
+  var finalName = (base + ext).trim();
+  return { fileName: finalName, ext: ext };
+}
+
+function resolveCanonicalMime(ext, rawMime) {
+  var mapped = EXTENSION_TO_MIME[ext];
+  if (!mapped) return '';
+  var lowered = String(rawMime || '').trim().toLowerCase().split(';')[0].trim();
+  if (!lowered || lowered === 'application/octet-stream') return mapped;
+  return mapped;
+}
+
+// Strict Bridge v2 单文件回传（与 pan123-download-bridge 逐字段对齐）
+var exportInFlight = false;
+async function deliverFileToMiniProgram(blob, rawFileName) {
+  if (exportInFlight) return;
+  var sanitized = sanitizeExportFilename(rawFileName, '');
+  var canonicalMime = resolveCanonicalMime(sanitized.ext, blob.type);
+  if (!canonicalMime) {
+    throw new Error('不支持导出该类型文件：' + (sanitized.ext || '未知扩展名'));
+  }
+  if (!blob.size || blob.size > MAX_EXPORT_BYTES) {
+    throw new Error('导出文件体积超出允许范围（最大 32 MB）');
+  }
+
+  exportInFlight = true;
+  try {
+    var arrayBuffer = await blob.arrayBuffer();
+    var bytes = new Uint8Array(arrayBuffer);
+    var totalChunks = Math.max(1, Math.ceil(bytes.byteLength / CHUNK_BYTES));
+    var fileId = 'bpfile_' + Date.now() + '_' + Math.random().toString(36).slice(2, 8);
+    var seq = 0;
+
+    function sendFrame(payload) {
+      seq += 1;
+      nativeMiniProgram.postMessage(Object.assign({
+        protocolVersion: 2,
+        requestId: lockedRequestId,
+        transferId: lockedTransferId,
+        sequence: seq,
+        sentAt: Date.now()
+      }, payload));
+    }
+
+    sendFrame({
+      type: 'filesStart',
+      totalFiles: 1,
+      total: 1
+    });
+    sendFrame({
+      type: 'chunkStart',
+      fileId: fileId,
+      fileIndex: 0,
+      totalFiles: 1,
+      fileName: sanitized.fileName,
+      fileSize: bytes.byteLength,
+      fileType: canonicalMime,
+      totalChunks: totalChunks
+    });
+
+    for (var idx = 0; idx < totalChunks; idx++) {
+      var start = idx * CHUNK_BYTES;
+      var end = Math.min(start + CHUNK_BYTES, bytes.byteLength);
+      var slice = bytes.subarray(start, end);
+      sendFrame({
+        type: 'chunkData',
+        fileId: fileId,
+        fileIndex: 0,
+        chunkIndex: idx,
+        chunkBytes: slice.byteLength,
+        data: bytesToBase64(slice)
+      });
+    }
+
+    sendFrame({
+      type: 'chunkEnd',
+      fileId: fileId,
+      fileIndex: 0,
+      totalFiles: 1,
+      fileName: sanitized.fileName,
+      fileSize: bytes.byteLength,
+      fileType: canonicalMime,
+      totalChunks: totalChunks
+    });
+    sendFrame({
+      type: 'filesEnd',
+      totalFiles: 1,
+      successCount: 1,
+      failedCount: 0
+    });
+
+    await new Promise(function (resolve) { setTimeout(resolve, 200); });
+    nativeMiniProgram.navigateBack();
+  } finally {
+    exportInFlight = false;
+  }
+}
+
+function showMiniToast(msg) {
+  try {
+    var tip = document.createElement('div');
+    tip.textContent = String(msg || '');
+    tip.style.cssText = 'position:fixed;left:50%;top:18%;transform:translateX(-50%);background:rgba(15,23,42,.92);color:#fff;padding:10px 18px;border-radius:20px;font-size:13px;z-index:2147483647;pointer-events:none;max-width:85vw;text-align:center;';
+    document.body.appendChild(tip);
+    setTimeout(function () { tip.remove(); }, 2200);
+  } catch (_) {}
+}
+
+/** 安装运行前铁桶安全冻结 + 命名空间存储 + CDN 重写 + 下载拦截垫片。 */
+function installRuntimeSandbox(ctx) {
+  // 1. 冻结全局微信桥，阻止用户脚本擅自调 navigateTo / reLaunch 等小程序路由
+  try {
+    var frozenWx = Object.freeze({
+      miniProgram: Object.freeze({
+        getEnv: function (cb) { if (typeof cb === 'function') cb({ miniprogram: isMiniProgramEnv }); }
+      })
+    });
+    Object.defineProperty(global, 'wx', { value: frozenWx, writable: false, configurable: false });
+  } catch (_) {}
+  try {
+    Object.defineProperty(global, 'WeixinJSBridge', { value: undefined, writable: false, configurable: false });
+  } catch (_) {}
+
+  // 2. 彻底封锁运行期网络 API（防外联与反向骚扰 /envelope）
+  function blockedNet() {
+    return Promise.reject(new Error('安全沙箱已禁止外部网络请求'));
+  }
+  function BlockedCtor() {
+    throw new Error('安全沙箱已禁止外部网络连接');
+  }
+  try { Object.defineProperty(global, 'fetch', { value: blockedNet, writable: false, configurable: false }); } catch (_) {}
+  try { Object.defineProperty(global, 'XMLHttpRequest', { value: BlockedCtor, writable: false, configurable: false }); } catch (_) {}
+  try { Object.defineProperty(global, 'WebSocket', { value: BlockedCtor, writable: false, configurable: false }); } catch (_) {}
+  try { Object.defineProperty(global, 'EventSource', { value: BlockedCtor, writable: false, configurable: false }); } catch (_) {}
+  try {
+    if (global.navigator && 'sendBeacon' in global.navigator) {
+      Object.defineProperty(global.navigator, 'sendBeacon', { value: function () { return false; }, writable: false, configurable: false });
+    }
+  } catch (_) {}
+
+  // 3. 单域 localStorage / sessionStorage 命名空间隔离 + 禁用 indexedDB / caches
+  function wrapStorage(rawStorage, nsPrefix) {
+    if (!rawStorage) return null;
+    function estimateUsage() {
+      var used = 0;
+      for (var i = 0; i < rawStorage.length; i++) {
+        var k = rawStorage.key(i);
+        if (k && k.indexOf(nsPrefix) === 0) {
+          used += k.length + String(rawStorage.getItem(k) || '').length;
+        }
+      }
+      return used * 2;
+    }
+    return {
+      getItem: function (k) { return rawStorage.getItem(nsPrefix + String(k)); },
+      setItem: function (k, v) {
+        var val = String(v);
+        if (estimateUsage() + val.length * 2 > STORAGE_QUOTA_BYTES) {
+          throw new Error('当前功能本地存储已超 1MB 上限');
+        }
+        rawStorage.setItem(nsPrefix + String(k), val);
+      },
+      removeItem: function (k) { rawStorage.removeItem(nsPrefix + String(k)); },
+      clear: function () {
+        var toRemove = [];
+        for (var i = 0; i < rawStorage.length; i++) {
+          var k = rawStorage.key(i);
+          if (k && k.indexOf(nsPrefix) === 0) toRemove.push(k);
+        }
+        for (var j = 0; j < toRemove.length; j++) rawStorage.removeItem(toRemove[j]);
+      },
+      key: function (idx) {
+        var keys = [];
+        for (var i = 0; i < rawStorage.length; i++) {
+          var k = rawStorage.key(i);
+          if (k && k.indexOf(nsPrefix) === 0) keys.push(k.slice(nsPrefix.length));
+        }
+        return idx >= 0 && idx < keys.length ? keys[idx] : null;
+      },
+      get length() {
+        var count = 0;
+        for (var i = 0; i < rawStorage.length; i++) {
+          var k = rawStorage.key(i);
+          if (k && k.indexOf(nsPrefix) === 0) count++;
+        }
+        return count;
+      }
+    };
+  }
+  var storageNs = 'bpapp:' + ctx.profileKey + ':' + ctx.appKey + ':';
+  try {
+    var scopedLocal = wrapStorage(global.localStorage, storageNs);
+    if (scopedLocal) Object.defineProperty(global, 'localStorage', { value: scopedLocal, configurable: false });
+  } catch (_) {}
+  try {
+    var scopedSession = wrapStorage(global.sessionStorage, storageNs);
+    if (scopedSession) Object.defineProperty(global, 'sessionStorage', { value: scopedSession, configurable: false });
+  } catch (_) {}
+  try { Object.defineProperty(global, 'indexedDB', { value: undefined, configurable: false }); } catch (_) {}
+  try { Object.defineProperty(global, 'caches', { value: undefined, configurable: false }); } catch (_) {}
+
+  // 4. 动态 CDN 脚本 URL 重写垫片（接住《表格生成.html》动态加载 xlsx@0.18.5）
+  var scriptSrcDesc = Object.getOwnPropertyDescriptor(HTMLScriptElement.prototype, 'src');
+  if (scriptSrcDesc && scriptSrcDesc.set) {
+    Object.defineProperty(HTMLScriptElement.prototype, 'src', {
+      configurable: true,
+      get: scriptSrcDesc.get,
+      set: function (val) {
+        var rewritten = rewriteVendorUrl(val);
+        if (rewritten) {
+          scriptSrcDesc.set.call(this, rewritten);
+        } else if (/^blob:/i.test(String(val || ''))) {
+          scriptSrcDesc.set.call(this, val);
+        } else {
+          // 未知外链直接置空并派发 error，由页面自身 onerror 处理
+          var self = this;
+          setTimeout(function () {
+            try { self.dispatchEvent(new Event('error')); } catch (_) {}
+          }, 0);
+        }
+      }
+    });
+  }
+  var origSetAttr = Element.prototype.setAttribute;
+  Element.prototype.setAttribute = function (name, value) {
+    if (this && this.tagName === 'SCRIPT' && String(name || '').toLowerCase() === 'src') {
+      var rewritten = rewriteVendorUrl(value);
+      if (rewritten) return origSetAttr.call(this, name, rewritten);
+      if (/^blob:/i.test(String(value || ''))) return origSetAttr.call(this, name, value);
+      var self = this;
+      setTimeout(function () {
+        try { self.dispatchEvent(new Event('error')); } catch (_) {}
+      }, 0);
+      return;
+    }
+    return origSetAttr.call(this, name, value);
+  };
+
+  // 5. 深度下载拦截垫片（兼容 XLSX.writeFile 未挂 DOM 直接 a.click()）
+  var blobRegistry = new Map();
+  var origCreateObjectURL = URL.createObjectURL.bind(URL);
+  var origRevokeObjectURL = URL.revokeObjectURL.bind(URL);
+  URL.createObjectURL = function (obj) {
+    var url = origCreateObjectURL(obj);
+    if (obj instanceof Blob) {
+      blobRegistry.set(url, obj);
+    }
+    return url;
+  };
+  URL.revokeObjectURL = function (url) {
+    // 延迟 10 秒清理，避免 SheetJS 等库在 click 后立即 revoke 导致异步读取失败
+    setTimeout(function () {
+      blobRegistry.delete(url);
+      try { origRevokeObjectURL(url); } catch (_) {}
+    }, 10000);
+  };
+
+  function dataUrlToBlob(dataUrl) {
+    var comma = dataUrl.indexOf(',');
+    if (comma < 0) return null;
+    var header = dataUrl.slice(0, comma);
+    var body = dataUrl.slice(comma + 1);
+    var mimeMatch = /^data:([^;,]+)/i.exec(header);
+    var mime = mimeMatch ? mimeMatch[1] : 'application/octet-stream';
+    if (/;base64/i.test(header)) {
+      var bin = atob(body);
+      var bytes = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return new Blob([bytes], { type: mime });
+    }
+    return new Blob([decodeURIComponent(body)], { type: mime });
+  }
+
+  function tryInterceptAnchor(anchor) {
+    if (!anchor || anchor.tagName !== 'A') return false;
+    var href = String(anchor.getAttribute('href') || anchor.href || '').trim();
+    var hasDownload = anchor.hasAttribute('download');
+    var isBlobOrData = /^blob:/i.test(href) || /^data:/i.test(href);
+    if (!hasDownload && !isBlobOrData) return false;
+    if (!isMiniProgramEnv) return false; // 普通电脑浏览器（如管理员预览）允许原生下载
+
+    if (!ctx.supportsFileExport) {
+      showMiniToast('当前功能未开启文件导出');
+      return true;
+    }
+
+    var blob = /^blob:/i.test(href) ? blobRegistry.get(href) : dataUrlToBlob(href);
+    if (!blob) return false;
+    var downloadName = anchor.getAttribute('download') || anchor.download || 'export.bin';
+    showMiniToast('正在导出到小程序，请稍候...');
+    deliverFileToMiniProgram(blob, downloadName).catch(function (err) {
+      showMiniToast((err && err.message) || '文件导出失败');
+    });
+    return true;
+  }
+
+  var origAnchorClick = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function () {
+    if (tryInterceptAnchor(this)) return;
+    return origAnchorClick.apply(this, arguments);
+  };
+  document.addEventListener('click', function (evt) {
+    var node = evt.target;
+    while (node && node !== document) {
+      if (node.tagName === 'A') {
+        if (tryInterceptAnchor(node)) {
+          evt.preventDefault();
+          evt.stopPropagation();
+        }
+        return;
+      }
+      node = node.parentNode;
+    }
+  }, true);
+
+  // 6. 可选极简 SDK（面向进阶作者）
+  var bridgeApi = Object.freeze({
+    exportFile: async function (blobOrBytes, fileName) {
+      if (!ctx.supportsFileExport) throw new Error('当前功能未开启文件导出');
+      var blob = blobOrBytes instanceof Blob
+        ? blobOrBytes
+        : new Blob([blobOrBytes], { type: 'application/octet-stream' });
+      if (isMiniProgramEnv) {
+        return deliverFileToMiniProgram(blob, fileName);
+      }
+      var a = document.createElement('a');
+      a.href = origCreateObjectURL(blob);
+      a.download = String(fileName || 'export.bin');
+      origAnchorClick.call(a);
+    },
+    getContext: function () {
+      return Object.freeze({
+        profileKey: ctx.profileKey,
+        appKey: ctx.appKey,
+        mode: ctx.mode,
+        inMiniProgram: isMiniProgramEnv
+      });
+    }
+  });
+  try {
+    Object.defineProperty(global, 'JuneAppBridge', { value: bridgeApi, writable: false, configurable: false });
+  } catch (_) {}
+}
+
+/** DOMParser 挂载（对齐 v3-loader-source.ts，避免 document.write 破坏事件与 bfcache）。 */
+async function mountParsedHtml(plainHtml) {
+  var parsed = new DOMParser().parseFromString(plainHtml, 'text/html');
+  if (!parsed || !parsed.head || !parsed.body) {
+    throw new Error('HTML 文档结构无效');
+  }
+
+  // 收集全部需要按文档顺序执行的脚本，再从 DOM 移除原 script 避免重复/不执行
+  var scriptSpecs = [];
+  var allScripts = Array.from(parsed.querySelectorAll('script'));
+  for (var i = 0; i < allScripts.length; i++) {
+    var el = allScripts[i];
+    var type = String(el.getAttribute('type') || '').trim().toLowerCase();
+    if (type && type !== 'text/javascript' && type !== 'application/javascript' && type !== 'module') {
+      continue; // 保留 application/json 等数据脚本节点
+    }
+    var rawSrc = el.getAttribute('src');
+    if (rawSrc) {
+      var rewritten = rewriteVendorUrl(rawSrc);
+      if (rewritten) {
+        scriptSpecs.push({ kind: 'src', value: rewritten, isModule: type === 'module' });
+      }
+    } else if (el.textContent && el.textContent.trim()) {
+      scriptSpecs.push({ kind: 'inline', value: el.textContent, isModule: type === 'module' });
+    }
+    el.remove();
+  }
+
+  // 移除高危节点（与服务端扫描双保险）
+  Array.from(parsed.querySelectorAll('iframe,frame,object,embed,base,meta[http-equiv]')).forEach(function (node) {
+    node.remove();
+  });
+
+  while (document.head.firstChild) document.head.removeChild(document.head.firstChild);
+  Array.from(parsed.head.childNodes).forEach(function (node) {
+    document.head.appendChild(document.importNode(node, true));
+  });
+  var nextBody = document.importNode(parsed.body, true);
+  document.documentElement.replaceChild(nextBody, document.body);
+  document.documentElement.lang = parsed.documentElement.lang || 'zh-CN';
+
+  // 按文档顺序执行全部脚本
+  for (var k = 0; k < scriptSpecs.length; k++) {
+    var spec = scriptSpecs[k];
+    await new Promise(function (resolve) {
+      var s = document.createElement('script');
+      if (spec.isModule) s.type = 'module';
+      s.async = false;
+      if (spec.kind === 'src') {
+        s.src = spec.value;
+        s.onload = function () { resolve(); };
+        s.onerror = function () { resolve(); };
+        document.body.appendChild(s);
+      } else {
+        s.textContent = spec.value;
+        document.body.appendChild(s);
+        resolve();
+      }
+    });
+  }
+
+  // 补派发 DOMContentLoaded 与 load，保证依赖它们的单文件 HTML 初始化逻辑正常触发
+  try { document.dispatchEvent(new Event('DOMContentLoaded', { bubbles: true })); } catch (_) {}
+  try { global.dispatchEvent(new Event('load')); } catch (_) {}
+}
+
+async function run() {
+  var ticket = readTicketAndClearHash();
+  setStatus('正在协商临时安全密钥...');
+
+  // 1. 生成临时 ECDH P-256 密钥对
+  var clientPair = await global.crypto.subtle.generateKey(
+    { name: 'ECDH', namedCurve: 'P-256' },
+    false,
+    ['deriveBits']
+  );
+  var clientPublicJwk = await global.crypto.subtle.exportKey('jwk', clientPair.publicKey);
+  var minimalClientJwk = {
+    crv: clientPublicJwk.crv,
+    kty: clientPublicJwk.kty,
+    x: clientPublicJwk.x,
+    y: clientPublicJwk.y
+  };
+
+  // 2. 向国内主 Server 换取 ECDH 包装的 DEK 与密文地址
+  var envResp = await fetchWithTimeout(ENVELOPE_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ticket: ticket, clientPublicKey: minimalClientJwk }),
+    credentials: 'omit',
+    cache: 'no-store'
+  }, ENVELOPE_TIMEOUT_MS);
+
+  var envJson = await envResp.json().catch(function () { return {}; });
+  if (!envResp.ok || !envJson.success) {
+    throw new Error(envJson.message || '启动凭据无效或功能已下架，请返回小程序重新进入');
+  }
+
+  // 3. 解封不可导出 DEK（与后端 wrap_dek_for_browser_envelope 逐字节同契约）
+  var envelope = envJson.envelope;
+  var serverPubKey = await global.crypto.subtle.importKey(
+    'jwk',
+    envelope.serverPublicKey,
+    { name: 'ECDH', namedCurve: 'P-256' },
+    false,
+    []
+  );
+  var sharedBits = await global.crypto.subtle.deriveBits(
+    { name: 'ECDH', public: serverPubKey },
+    clientPair.privateKey,
+    256
+  );
+  var hkdfKey = await global.crypto.subtle.importKey('raw', sharedBits, 'HKDF', false, ['deriveKey']);
+  var wrappingKey = await global.crypto.subtle.deriveKey(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: new Uint8Array(32),
+      info: encoder.encode(envelope.aadContext)
+    },
+    hkdfKey,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['unwrapKey']
+  );
+  var wrappedCipher = b64urlToBytes(envelope.ciphertext);
+  var wrappedTag = b64urlToBytes(envelope.tag);
+  var wrappedCombined = new Uint8Array(wrappedCipher.length + wrappedTag.length);
+  wrappedCombined.set(wrappedCipher, 0);
+  wrappedCombined.set(wrappedTag, wrappedCipher.length);
+
+  var dekKey = await global.crypto.subtle.unwrapKey(
+    'raw',
+    wrappedCombined,
+    wrappingKey,
+    { name: 'AES-GCM', iv: b64urlToBytes(envelope.iv) },
+    { name: 'AES-GCM', length: 256 },
+    false,
+    ['decrypt']
+  );
+
+  // 4. 拉取不可变密文 .enc（线上走 EdgeOne 缓存，草稿预览走 POST /draft-cipher）
+  setStatus('正在加载功能资源...');
+  var cipherFetch = envJson.cipherFetch;
+  var cipherResp;
+  if (cipherFetch.method === 'POST') {
+    cipherResp = await fetchWithTimeout(cipherFetch.url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ticket: cipherFetch.ticket }),
+      credentials: 'omit',
+      cache: 'no-store'
+    }, CIPHER_TIMEOUT_MS);
+  } else {
+    cipherResp = await fetchWithTimeout(cipherFetch.url, {
+      method: 'GET',
+      credentials: 'omit',
+      cache: 'force-cache'
+    }, CIPHER_TIMEOUT_MS);
+  }
+  if (!cipherResp.ok) {
+    throw new Error('功能资源加载失败（HTTP ' + cipherResp.status + '），请稍后重试');
+  }
+  var cipherBytes = new Uint8Array(await cipherResp.arrayBuffer());
+  var actualCipherSha = await sha256Hex(cipherBytes);
+  if (actualCipherSha !== envJson.cipherSha256) {
+    throw new Error('资源完整性校验失败，请返回重试');
+  }
+
+  // 5. AES-256-GCM 解密 HTML 并核验明文 SHA-256
+  var htmlAad = encoder.encode(
+    'bp-custom-app:v1|' + envJson.profileKey + '|' + envJson.appKey + '|' + envJson.ver + '|' + envJson.plainSha256
+  );
+  var plainBuf = await global.crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: b64urlToBytes(envJson.ivB64), additionalData: htmlAad },
+    dekKey,
+    cipherBytes
+  );
+  var plainBytes = new Uint8Array(plainBuf);
+  var actualPlainSha = await sha256Hex(plainBytes);
+  if (actualPlainSha !== envJson.plainSha256) {
+    throw new Error('页面内容摘要校验失败');
+  }
+  var plainHtml = decoder.decode(plainBytes);
+
+  // 6. 安装运行期安全冻结与无感兼容垫片，然后原位挂载 HTML
+  installRuntimeSandbox({
+    profileKey: envJson.profileKey,
+    appKey: envJson.appKey,
+    mode: envJson.mode,
+    supportsFileExport: envJson.supportsFileExport === true
+  });
+  await mountParsedHtml(plainHtml);
+}
+
+run().catch(function (err) {
+  var msg = (err && err.message) ? String(err.message) : '加载失败，请返回小程序重试';
+  renderFailure('功能暂时无法打开', msg);
+});
+})(window);
+</script>
+</body>
+</html>

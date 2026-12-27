@@ -1,0 +1,37 @@
+{
+  "schemaVersion": 1,
+  "profileKey": "sumo",
+  "revision": 1,
+  "updatedAt": "2026-12-27T17:20:35.509431",
+  "share": {
+    "enabled": false,
+    "hasPassword": false,
+    "passwordEnc": "",
+    "title": ""
+  },
+  "apps": [
+    {
+      "appKey": "app-9f6965b0",
+      "title": "表格生成",
+      "description": "",
+      "category": "tool",
+      "iconTheme": "blue",
+      "sortOrder": 0,
+      "supportsFileExport": true,
+      "status": "published",
+      "ver": 1,
+      "plainSha256": "42688f0e6202933ce4293fad7e8746e99145a9d9d134bf3552864263344ead8d",
+      "cipherSha256": "4ac4527e85a1968d1d6b0f3986060f25e9bc25e4a74716565219ce308f2bcc36",
+      "plainBytes": 106845,
+      "cipherBytes": 106861,
+      "ivB64": "b7hDqOIqjq-iT6pp",
+      "dekWrapped": "v1.2oNCDEtSY8GsmwL2.3puWl4jjmBRYwXBPPjSlKqIs6fI2cjar-pfcQrbvnkzmkyrp1S-14Kvjl46J01LU",
+      "githubPath": "apps/sumo/app-9f6965b0/4ac4527e85a1968d1d6b0f3986060f25e9bc25e4a74716565219ce308f2bcc36.enc",
+      "vendorRewrites": [
+        "xlsx@0.18.5"
+      ],
+      "publishedAt": "2026-12-27T17:20:35.509427",
+      "bannedReason": null
+    }
+  ]
+}

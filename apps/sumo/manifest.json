@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
   "profileKey": "sumo",
-  "revision": 1,
-  "updatedAt": "2026-12-27T17:20:35.509431",
+  "revision": 2,
+  "updatedAt": "2026-12-28T15:49:41.928874",
   "share": {
     "enabled": false,
-    "hasPassword": false,
-    "passwordEnc": "",
+    "hasPassword": true,
+    "passwordEnc": "v1.BbCJdEAM9xZ1U7ze.0oNHRuGwZpAmQp1ACNF8WVNJLvTkiA",
     "title": ""
   },
   "apps": [
@@ -31,7 +31,8 @@
         "xlsx@0.18.5"
       ],
       "publishedAt": "2026-12-27T17:20:35.509427",
-      "bannedReason": null
+      "bannedReason": null,
+      "githubCommitSha": "17767ba2f48ada19b50847276257bb3ee1ee3376"
     }
   ]
 }

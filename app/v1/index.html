@@ -287,12 +287,13 @@ async function deliverFileToMiniProgram(blob, rawFileName) {
     var seq = 0;
 
     function sendFrame(payload) {
+      var currentSeq = seq;
       seq += 1;
       nativeMiniProgram.postMessage(Object.assign({
         protocolVersion: 2,
         requestId: lockedRequestId,
         transferId: lockedTransferId,
-        sequence: seq,
+        sequence: currentSeq,
         sentAt: Date.now()
       }, payload));
     }
@@ -322,6 +323,7 @@ async function deliverFileToMiniProgram(blob, rawFileName) {
         fileId: fileId,
         fileIndex: 0,
         chunkIndex: idx,
+        totalChunks: totalChunks,
         chunkBytes: slice.byteLength,
         data: bytesToBase64(slice)
       });

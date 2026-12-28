@@ -1,12 +1,12 @@
 {
   "schemaVersion": 1,
   "profileKey": "sumo",
-  "revision": 2,
-  "updatedAt": "2026-12-28T15:49:41.928874",
+  "revision": 3,
+  "updatedAt": "2026-12-28T16:00:45.082219",
   "share": {
-    "enabled": false,
+    "enabled": true,
     "hasPassword": true,
-    "passwordEnc": "v1.BbCJdEAM9xZ1U7ze.0oNHRuGwZpAmQp1ACNF8WVNJLvTkiA",
+    "passwordEnc": "v1.U8QcKlbXdFYrTJfp.hYwQ_51xfzIdoNyAFG6wsxE37vAmmA",
     "title": ""
   },
   "apps": [
